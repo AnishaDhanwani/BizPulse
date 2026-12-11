@@ -1,29 +1,39 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Activity, Cpu, FolderOpen, LogOut, ShieldCheck, Sparkles, Upload, User as UserIcon } from 'lucide-react';
-import { analyzeSample, analyzeUpload, fetchAuthMe, fetchHealth } from '../api.js';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Cpu, FolderOpen, ShieldCheck, Sparkles, Upload } from 'lucide-react';
+import { analyzeSample, analyzeUpload, fetchAuthMe, fetchHealth, queryDatasetBi } from '../api.js';
 import { supabase } from '../lib/supabaseClient.js';
 import { useAuth } from '../hooks/useAuth.js';
 import { useWorkspace } from '../hooks/useWorkspace.js';
-import WorkspaceSelector from '../components/WorkspaceSelector.jsx';
+import AppHeader from '../components/AppHeader.jsx';
 import FileUpload from '../components/FileUpload.jsx';
+import KpiCardsGrid from '../components/KpiCardsGrid.jsx';
+import BiDashboardSection from '../components/BiDashboardSection.jsx';
 import DataProfileCard from '../components/DataProfileCard.jsx';
 import InsightCard from '../components/InsightCard.jsx';
 
 export default function DashboardPage() {
-  const { user, accessToken, signOut } = useAuth();
+  const { user, accessToken } = useAuth();
   const { activeWorkspace, activeRole } = useWorkspace();
+  const [searchParams, setSearchParams] = useSearchParams();
   const uploadSectionRef = useRef(null);
+
+  const requestedRunId = searchParams.get('run') || '';
+  const initialParentDatasetId = searchParams.get('uploadVersionOf') || '';
 
   const [health, setHealth] = useState(null);
   const [verifiedUser, setVerifiedUser] = useState(null);
   const [datasets, setDatasets] = useState([]);
   const [runsByDataset, setRunsByDataset] = useState({});
   const [activeDatasetId, setActiveDatasetId] = useState(null);
+  const [activeRunId, setActiveRunId] = useState(null);
   const [wsDataLoading, setWsDataLoading] = useState(false);
 
   const [result, setResult] = useState(null);
+  const [filteredBi, setFilteredBi] = useState(null);
+  const [biFilters, setBiFilters] = useState({ dateFrom: '', dateTo: '', dimensionFilters: {} });
+  const [biFiltering, setBiFiltering] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState('');
   const [impactFilter, setImpactFilter] = useState('all');
   const [metricFilter, setMetricFilter] = useState('all');
@@ -41,71 +51,102 @@ export default function DashboardPage() {
       .catch(() => setVerifiedUser(null));
   }, [accessToken]);
 
-  const loadWorkspaceData = useCallback(async (workspaceId, preferredDatasetId = null) => {
-    if (!workspaceId || !supabase) {
-      setDatasets([]);
-      setRunsByDataset({});
-      setActiveDatasetId(null);
-      setResult(null);
-      return;
-    }
-
-    setWsDataLoading(true);
-    setError('');
-    try {
-      const [{ data: dsRows, error: dsErr }, { data: runRows, error: runErr }] = await Promise.all([
-        supabase
-          .from('datasets')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('analysis_runs')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('created_at', { ascending: false }),
-      ]);
-
-      if (dsErr) throw dsErr;
-      if (runErr) throw runErr;
-
-      const list = dsRows || [];
-      const runMap = {};
-      for (const run of runRows || []) {
-        if (!runMap[run.dataset_id]) {
-          runMap[run.dataset_id] = run;
-        }
-      }
-
-      setDatasets(list);
-      setRunsByDataset(runMap);
-
-      const target = list.find((d) => d.id === preferredDatasetId) || list[0] || null;
-      setActiveDatasetId(target?.id ?? null);
-      if (target && runMap[target.id]?.findings?.profile) {
-        setResult(runMap[target.id].findings);
-      } else {
+  const loadWorkspaceData = useCallback(
+    async (workspaceId, preferredDatasetId = null, preferredRunId = '') => {
+      if (!workspaceId || !supabase) {
+        setDatasets([]);
+        setRunsByDataset({});
+        setActiveDatasetId(null);
+        setActiveRunId(null);
         setResult(null);
+        return;
       }
-    } catch (err) {
-      setError(err?.message || 'Failed to load workspace datasets.');
-    } finally {
-      setWsDataLoading(false);
-    }
-  }, []);
+
+      setWsDataLoading(true);
+      setError('');
+      try {
+        const [{ data: dsRows, error: dsErr }, { data: runRows, error: runErr }] = await Promise.all([
+          supabase
+            .from('datasets')
+            .select('*')
+            .eq('workspace_id', workspaceId)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('analysis_runs')
+            .select('*')
+            .eq('workspace_id', workspaceId)
+            .order('created_at', { ascending: false }),
+        ]);
+
+        if (dsErr) throw dsErr;
+        if (runErr) throw runErr;
+
+        const list = dsRows || [];
+        const runMap = {};
+        const runById = {};
+        for (const run of runRows || []) {
+          runById[run.id] = run;
+          if (!runMap[run.dataset_id]) {
+            runMap[run.dataset_id] = run;
+          }
+        }
+
+        setDatasets(list);
+        setRunsByDataset(runMap);
+
+        if (preferredRunId && runById[preferredRunId]) {
+          const chosenRun = runById[preferredRunId];
+          setActiveDatasetId(chosenRun.dataset_id);
+          setActiveRunId(chosenRun.id);
+          setResult(chosenRun.findings?.profile ? chosenRun.findings : null);
+          return;
+        }
+
+        const target = list.find((d) => d.id === preferredDatasetId) || list[0] || null;
+        setActiveDatasetId(target?.id ?? null);
+        const latestRun = target ? runMap[target.id] : null;
+        setActiveRunId(latestRun?.id ?? null);
+        if (latestRun?.findings?.profile) {
+          setResult(latestRun.findings);
+        } else {
+          setResult(null);
+        }
+      } catch (err) {
+        setError(err?.message || 'Failed to load workspace datasets.');
+      } finally {
+        setWsDataLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     setResult(null);
+    setFilteredBi(null);
+    setBiFilters({ dateFrom: '', dateTo: '', dimensionFilters: {} });
     setImpactFilter('all');
     setMetricFilter('all');
     if (activeWorkspace?.id) {
-      loadWorkspaceData(activeWorkspace.id);
+      loadWorkspaceData(activeWorkspace.id, null, requestedRunId);
     }
-  }, [activeWorkspace?.id, loadWorkspaceData]);
+  }, [activeWorkspace?.id, requestedRunId, loadWorkspaceData]);
+
+  // Latest version per logical_dataset_id for the "New version of..." selector
+  const latestLogicalDatasets = useMemo(() => {
+    const byLogical = new Map();
+    for (const ds of datasets) {
+      const key = ds.logical_dataset_id || ds.id;
+      const existing = byLogical.get(key);
+      if (!existing || (ds.version_number || 1) > (existing.version_number || 1)) {
+        byLogical.set(key, ds);
+      }
+    }
+    return Array.from(byLogical.values());
+  }, [datasets]);
 
   const persistIfNeeded = async (data) => {
-    if (!activeWorkspace || !user || !supabase) return data.dataset_id || null;
-    if (data.dataset_id) return data.dataset_id;
+    if (!activeWorkspace || !user || !supabase) return { datasetId: data.dataset_id || null, runId: data.analysis_run_id || null };
+    if (data.dataset_id) return { datasetId: data.dataset_id, runId: data.analysis_run_id };
 
     const ext = data.dataset_name?.split('.').pop()?.toLowerCase() || 'csv';
     const { data: dsRow, error: dsErr } = await supabase
@@ -117,26 +158,47 @@ export default function DashboardPage() {
         record_count: data.profile.row_count,
         column_count: data.profile.column_count,
         uploaded_by: user.id,
+        version_number: 1,
+        status: 'analyzed',
       })
       .select()
       .single();
 
     if (dsErr) throw dsErr;
 
-    const { error: runErr } = await supabase.from('analysis_runs').insert({
-      dataset_id: dsRow.id,
-      workspace_id: activeWorkspace.id,
-      status: 'completed',
-      findings: {
-        dataset_name: data.dataset_name,
-        llm_mode: data.llm_mode,
-        profile: data.profile,
-        findings: data.findings,
-        insights: data.insights,
-      },
-    });
+    const summary =
+      data.insights?.[0]?.headline ||
+      data.findings?.[0]?.summary_fact ||
+      'Analysis completed.';
+
+    const { data: runRow, error: runErr } = await supabase
+      .from('analysis_runs')
+      .insert({
+        dataset_id: dsRow.id,
+        workspace_id: activeWorkspace.id,
+        status: 'completed',
+        completed_at: new Date().toISOString(),
+        analysis_summary: summary,
+        metrics_snapshot: {
+          row_count: data.profile.row_count,
+          column_count: data.profile.column_count,
+          metrics: data.profile.metrics,
+          findings_count: data.findings?.length || 0,
+        },
+        findings: {
+          dataset_name: data.dataset_name,
+          llm_mode: data.llm_mode,
+          profile: data.profile,
+          findings: data.findings,
+          insights: data.insights,
+          bi: data.bi || null,
+        },
+      })
+      .select()
+      .single();
+
     if (runErr) throw runErr;
-    return dsRow.id;
+    return { datasetId: dsRow.id, runId: runRow?.id || null };
   };
 
   const handleRunSample = async (context) => {
@@ -148,12 +210,12 @@ export default function DashboardPage() {
     setError('');
     try {
       const data = await analyzeSample(context, accessToken, activeWorkspace?.id || '');
-      const savedDatasetId = await persistIfNeeded(data);
+      const { datasetId, runId } = await persistIfNeeded(data);
       setResult(data);
       setImpactFilter('all');
       setMetricFilter('all');
       if (activeWorkspace?.id) {
-        await loadWorkspaceData(activeWorkspace.id, savedDatasetId);
+        await loadWorkspaceData(activeWorkspace.id, datasetId, runId || '');
       }
     } catch (e) {
       setError(e.message || 'Failed to analyze sample dataset');
@@ -162,7 +224,7 @@ export default function DashboardPage() {
     }
   };
 
-  const handleUpload = async (file, context) => {
+  const handleUpload = async (file, context, parentDatasetId = '') => {
     if (!canWrite) {
       setError('Viewers cannot upload datasets. Ask a workspace admin to upgrade your role.');
       return;
@@ -170,13 +232,22 @@ export default function DashboardPage() {
     setLoading(true);
     setError('');
     try {
-      const data = await analyzeUpload(file, context, accessToken, activeWorkspace?.id || '');
-      const savedDatasetId = await persistIfNeeded(data);
+      const data = await analyzeUpload(
+        file,
+        context,
+        accessToken,
+        activeWorkspace?.id || '',
+        parentDatasetId
+      );
+      const { datasetId, runId } = await persistIfNeeded(data);
       setResult(data);
       setImpactFilter('all');
       setMetricFilter('all');
+      if (searchParams.has('uploadVersionOf') || searchParams.has('run')) {
+        setSearchParams({});
+      }
       if (activeWorkspace?.id) {
-        await loadWorkspaceData(activeWorkspace.id, savedDatasetId);
+        await loadWorkspaceData(activeWorkspace.id, datasetId, runId || '');
       }
     } catch (e) {
       setError(e.message || 'Failed to analyze uploaded file');
@@ -187,9 +258,12 @@ export default function DashboardPage() {
 
   const handleSelectDataset = (ds) => {
     setActiveDatasetId(ds.id);
+    setFilteredBi(null);
+    setBiFilters({ dateFrom: '', dateTo: '', dimensionFilters: {} });
     setImpactFilter('all');
     setMetricFilter('all');
     const run = runsByDataset[ds.id];
+    setActiveRunId(run?.id ?? null);
     if (run?.findings?.profile) {
       setResult(run.findings);
     } else {
@@ -197,15 +271,32 @@ export default function DashboardPage() {
     }
   };
 
-  const handleSignOut = async () => {
-    setSigningOut(true);
+  const handleBiFilterChange = async (nextFilters) => {
+    setBiFilters(nextFilters);
+    if (!activeWorkspace?.id || !activeDatasetId || !accessToken) return;
+    setBiFiltering(true);
+    setError('');
     try {
-      await signOut();
+      const updatedBi = await queryDatasetBi(
+        activeWorkspace.id,
+        activeDatasetId,
+        accessToken,
+        nextFilters
+      );
+      setFilteredBi(updatedBi);
     } catch (e) {
-      setError(e.message || 'Failed to sign out');
-      setSigningOut(false);
+      setError(e.message || 'Failed to apply BI filters.');
+    } finally {
+      setBiFiltering(false);
     }
   };
+
+  const handleResetBiFilters = () => {
+    setBiFilters({ dateFrom: '', dateTo: '', dimensionFilters: {} });
+    setFilteredBi(null);
+  };
+
+  const activeBi = filteredBi || result?.bi || null;
 
   const filteredInsights = useMemo(() => {
     if (!result?.insights) return [];
@@ -216,61 +307,43 @@ export default function DashboardPage() {
     });
   }, [result, impactFilter, metricFilter]);
 
-  const displayName = user?.user_metadata?.full_name || user?.email || 'Account';
+  const extraBadges = (
+    <>
+      {health && (
+        <span className={`badge ${health.status === 'ok' ? 'badge-green' : 'badge-red'}`}>
+          API: {health.status === 'ok' ? 'Online' : 'Offline'}
+        </span>
+      )}
+      {verifiedUser && (
+        <span className="badge badge-green" title={`Verified ID: ${verifiedUser.id}`}>
+          <ShieldCheck size={13} />
+          JWT Verified
+        </span>
+      )}
+      {result && (
+        <span className="badge badge-blue">
+          <Cpu size={13} />
+          Narrator: {result.llm_mode === 'openai' ? 'OpenAI API' : 'Deterministic Fallback'}
+        </span>
+      )}
+    </>
+  );
 
   return (
     <div className="container">
-      <header className="header">
-        <div className="brand">
-          <div className="brand-icon">
-            <Activity size={22} />
-          </div>
-          <div>
-            <h1>BizPulse</h1>
-            <p>Deterministic Analytics → Validated Business Insights</p>
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <WorkspaceSelector />
-          {health && (
-            <span className={`badge ${health.status === 'ok' ? 'badge-green' : 'badge-red'}`}>
-              API: {health.status === 'ok' ? 'Online' : 'Offline'}
-            </span>
-          )}
-          {verifiedUser && (
-            <span className="badge badge-green" title={`Verified ID: ${verifiedUser.id}`}>
-              <ShieldCheck size={13} />
-              JWT Verified
-            </span>
-          )}
-          {result && (
-            <span className="badge badge-blue">
-              <Cpu size={13} />
-              Narrator: {result.llm_mode === 'openai' ? 'OpenAI API' : 'Deterministic Fallback'}
-            </span>
-          )}
-          <span className="user-pill" title={user?.email || ''}>
-            <UserIcon size={14} />
-            <span>{displayName}</span>
-          </span>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ padding: '6px 12px', fontSize: '0.82rem' }}
-            onClick={handleSignOut}
-            disabled={signingOut}
-          >
-            <LogOut size={14} />
-            {signingOut ? 'Signing out…' : 'Sign out'}
-          </button>
-        </div>
-      </header>
+      <AppHeader extraBadges={extraBadges} />
 
       {error && <div className="error-banner">{error}</div>}
 
       {canWrite ? (
         <div ref={uploadSectionRef}>
-          <FileUpload onUpload={handleUpload} onRunSample={handleRunSample} loading={loading} />
+          <FileUpload
+            onUpload={handleUpload}
+            onRunSample={handleRunSample}
+            loading={loading}
+            existingDatasets={latestLogicalDatasets}
+            initialParentDatasetId={initialParentDatasetId}
+          />
         </div>
       ) : (
         <div className="warning-banner">
@@ -285,12 +358,17 @@ export default function DashboardPage() {
               <FolderOpen size={17} style={{ color: '#4f46e5' }} />
               <span>Workspace Datasets ({datasets.length})</span>
             </div>
-            <span style={{ fontSize: '0.8rem', color: '#64748b' }}>
-              Scoped to {activeWorkspace?.name} ({activeWorkspace?.currency})
-            </span>
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center', fontSize: '0.82rem' }}>
+              {activeRunId && (
+                <span style={{ color: '#64748b' }}>
+                  Run <code>{activeRunId.slice(0, 8)}</code>
+                </span>
+              )}
+              <Link to="/datasets">Manage all datasets →</Link>
+            </div>
           </div>
           <div className="dataset-strip">
-            {datasets.map((ds) => (
+            {datasets.slice(0, 8).map((ds) => (
               <button
                 key={ds.id}
                 type="button"
@@ -299,7 +377,7 @@ export default function DashboardPage() {
               >
                 <span>{ds.name}</span>
                 <span style={{ fontSize: '0.72rem', opacity: 0.75 }}>
-                  {ds.record_count.toLocaleString()} rows
+                  v{ds.version_number || 1} · {ds.record_count.toLocaleString()} rows
                 </span>
               </button>
             ))}
@@ -344,6 +422,21 @@ export default function DashboardPage() {
 
       {result && (
         <>
+          <KpiCardsGrid
+            bi={activeBi}
+            currency={activeWorkspace?.currency || 'USD'}
+            loading={biFiltering}
+          />
+
+          <BiDashboardSection
+            bi={activeBi}
+            filters={biFilters}
+            onFilterChange={handleBiFilterChange}
+            onResetFilters={handleResetBiFilters}
+            filtering={biFiltering}
+            canFilter={Boolean(activeDatasetId)}
+          />
+
           <DataProfileCard profile={result.profile} datasetName={result.dataset_name} />
 
           <div className="insights-header">

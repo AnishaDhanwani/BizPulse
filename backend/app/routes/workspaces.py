@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 
+from app.analytics.metrics import compute_bi_dashboard
 from app.auth.supabase import AuthenticatedUser, get_current_user
 from app.auth.workspace import (
     AnalysisRunOut,
@@ -18,8 +20,18 @@ from app.auth.workspace import (
     require_workspace_member,
 )
 from app.db.supabase_rest import SupabaseRestClient, get_supabase_rest_client
+from app.ingestion.loader import load_dataframe_from_bytes, load_sample_dataframe
+from app.models import BiDashboardData
+from app.processing.cleaner import clean_dataframe
+from app.processing.profiler import profile_dataframe
 
 router = APIRouter(prefix="/api/workspaces", tags=["workspaces"])
+
+
+class BiQueryRequest(BaseModel):
+    date_from: str | None = None
+    date_to: str | None = None
+    dimension_filters: dict[str, list[str]] = Field(default_factory=dict)
 
 
 @router.get("", response_model=list[WorkspaceOut])
@@ -247,21 +259,165 @@ def list_workspace_datasets(
     return [DatasetOut(**row) for row in rows]
 
 
+@router.delete("/{workspace_id}/datasets/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_workspace_dataset(
+    workspace_id: str,
+    dataset_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    token: str = Depends(get_bearer_token),
+    db: SupabaseRestClient = Depends(get_supabase_rest_client),
+) -> None:
+    require_workspace_member(
+        workspace_id,
+        current_user,
+        token,
+        db=db,
+        allowed_roles={"owner", "admin"},
+    )
+    existing = db.select(
+        "datasets",
+        token,
+        params={
+            "select": "id,storage_path",
+            "id": f"eq.{dataset_id}",
+            "workspace_id": f"eq.{workspace_id}",
+            "limit": "1",
+        },
+    )
+    if not existing:
+        raise HTTPException(status_code=404, detail="Dataset not found in this workspace.")
+
+    storage_path = existing[0].get("storage_path")
+    if storage_path:
+        try:
+            db.delete_storage_object("bizpulse-datasets", storage_path, token)
+        except Exception:
+            # Do not block metadata cleanup if storage object was already removed
+            pass
+
+    deleted = db.delete(
+        "datasets",
+        token,
+        filters={"id": f"eq.{dataset_id}", "workspace_id": f"eq.{workspace_id}"},
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+
+
 @router.get("/{workspace_id}/analysis-runs", response_model=list[AnalysisRunOut])
 def list_workspace_analysis_runs(
     workspace_id: str,
+    dataset_id: str | None = None,
+    status_filter: str | None = None,
     current_user: AuthenticatedUser = Depends(get_current_user),
     token: str = Depends(get_bearer_token),
     db: SupabaseRestClient = Depends(get_supabase_rest_client),
 ) -> list[AnalysisRunOut]:
+    require_workspace_member(workspace_id, current_user, token, db=db)
+    params: dict[str, str] = {
+        "select": "*",
+        "workspace_id": f"eq.{workspace_id}",
+        "order": "created_at.desc",
+    }
+    if dataset_id:
+        params["dataset_id"] = f"eq.{dataset_id}"
+    if status_filter:
+        params["status"] = f"eq.{status_filter}"
+    rows = db.select("analysis_runs", token, params=params)
+    return [AnalysisRunOut(**row) for row in rows]
+
+
+@router.get("/{workspace_id}/analysis-runs/{run_id}", response_model=AnalysisRunOut)
+def get_workspace_analysis_run(
+    workspace_id: str,
+    run_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    token: str = Depends(get_bearer_token),
+    db: SupabaseRestClient = Depends(get_supabase_rest_client),
+) -> AnalysisRunOut:
     require_workspace_member(workspace_id, current_user, token, db=db)
     rows = db.select(
         "analysis_runs",
         token,
         params={
             "select": "*",
+            "id": f"eq.{run_id}",
             "workspace_id": f"eq.{workspace_id}",
-            "order": "created_at.desc",
+            "limit": "1",
         },
     )
-    return [AnalysisRunOut(**row) for row in rows]
+    if not rows:
+        raise HTTPException(status_code=404, detail="Analysis run not found in this workspace.")
+    return AnalysisRunOut(**rows[0])
+
+
+@router.delete("/{workspace_id}/analysis-runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_workspace_analysis_run(
+    workspace_id: str,
+    run_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    token: str = Depends(get_bearer_token),
+    db: SupabaseRestClient = Depends(get_supabase_rest_client),
+) -> None:
+    require_workspace_member(
+        workspace_id,
+        current_user,
+        token,
+        db=db,
+        allowed_roles={"owner", "admin"},
+    )
+    deleted = db.delete(
+        "analysis_runs",
+        token,
+        filters={"id": f"eq.{run_id}", "workspace_id": f"eq.{workspace_id}"},
+    )
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Analysis run not found.")
+
+
+@router.post("/{workspace_id}/datasets/{dataset_id}/bi", response_model=BiDashboardData)
+def query_workspace_dataset_bi(
+    workspace_id: str,
+    dataset_id: str,
+    payload: BiQueryRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    token: str = Depends(get_bearer_token),
+    db: SupabaseRestClient = Depends(get_supabase_rest_client),
+) -> BiDashboardData:
+    """Dynamically filter a workspace dataset and recompute BI KPIs, series, and breakdowns."""
+    require_workspace_member(workspace_id, current_user, token, db=db)
+    rows = db.select(
+        "datasets",
+        token,
+        params={
+            "select": "id,name,storage_path",
+            "id": f"eq.{dataset_id}",
+            "workspace_id": f"eq.{workspace_id}",
+            "limit": "1",
+        },
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Dataset not found in this workspace.")
+
+    ds = rows[0]
+    storage_path = ds.get("storage_path")
+    if storage_path:
+        raw_bytes = db.download_storage_object("bizpulse-datasets", storage_path, token)
+        df = load_dataframe_from_bytes(raw_bytes, ds["name"])
+    elif ds.get("name") == "business_sample.csv":
+        df, _ = load_sample_dataframe()
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Dataset source file is not stored in Supabase Storage; re-upload to enable dynamic filtering.",
+        )
+
+    profile = profile_dataframe(df)
+    cleaned = clean_dataframe(df, profile)
+    return compute_bi_dashboard(
+        cleaned,
+        profile,
+        date_from=payload.date_from or None,
+        date_to=payload.date_to or None,
+        dimension_filters=payload.dimension_filters or None,
+    )

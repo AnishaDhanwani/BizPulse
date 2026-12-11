@@ -66,6 +66,12 @@ class DatasetOut(BaseModel):
     column_count: int
     uploaded_by: str
     created_at: str
+    version_number: int = 1
+    parent_dataset_id: str | None = None
+    logical_dataset_id: str | None = None
+    storage_path: str | None = None
+    file_size: int = 0
+    status: str = "analyzed"
 
 
 class AnalysisRunOut(BaseModel):
@@ -75,6 +81,9 @@ class AnalysisRunOut(BaseModel):
     status: str
     findings: dict[str, Any]
     created_at: str
+    completed_at: str | None = None
+    analysis_summary: str | None = None
+    metrics_snapshot: dict[str, Any] = Field(default_factory=dict)
 
 
 def get_bearer_token(

@@ -38,6 +38,25 @@ export async function fetchAuthMe(accessToken) {
   return res.json();
 }
 
+export async function queryDatasetBi(workspaceId, datasetId, accessToken, filters = {}) {
+  const res = await fetch(`${API_BASE}/api/workspaces/${workspaceId}/datasets/${datasetId}/bi`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders(accessToken),
+    },
+    body: JSON.stringify({
+      date_from: filters.dateFrom || null,
+      date_to: filters.dateTo || null,
+      dimension_filters: filters.dimensionFilters || {},
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseError(res, 'Failed to filter dataset analytics'));
+  }
+  return res.json();
+}
+
 export async function analyzeSample(businessContext = '', accessToken = '', workspaceId = '') {
   const form = new FormData();
   form.append('business_context', businessContext);
@@ -53,11 +72,18 @@ export async function analyzeSample(businessContext = '', accessToken = '', work
   return res.json();
 }
 
-export async function analyzeUpload(file, businessContext = '', accessToken = '', workspaceId = '') {
+export async function analyzeUpload(
+  file,
+  businessContext = '',
+  accessToken = '',
+  workspaceId = '',
+  parentDatasetId = ''
+) {
   const form = new FormData();
   form.append('file', file);
   form.append('business_context', businessContext);
   if (workspaceId) form.append('workspace_id', workspaceId);
+  if (parentDatasetId) form.append('parent_dataset_id', parentDatasetId);
   const res = await fetch(`${API_BASE}/api/analyze/upload`, {
     method: 'POST',
     headers: authHeaders(accessToken),

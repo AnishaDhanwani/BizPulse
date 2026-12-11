@@ -123,6 +123,58 @@ class SupabaseRestClient:
             )
         return self._handle_response(res)
 
+    def upload_storage_object(
+        self,
+        bucket: str,
+        object_path: str,
+        content: bytes,
+        content_type: str,
+        user_token: str,
+    ) -> dict[str, Any]:
+        url = f"{self.base_url}/storage/v1/object/{bucket}/{object_path}"
+        headers = {
+            "apikey": self.api_key,
+            "Authorization": f"Bearer {user_token}",
+            "Content-Type": content_type or "application/octet-stream",
+            "x-upsert": "false",
+        }
+        with httpx.Client(timeout=30.0) as client:
+            res = client.post(url, headers=headers, content=content)
+        return self._handle_response(res) or {"Key": f"{bucket}/{object_path}"}
+
+    def delete_storage_object(
+        self,
+        bucket: str,
+        object_path: str,
+        user_token: str,
+    ) -> None:
+        url = f"{self.base_url}/storage/v1/object/{bucket}/{object_path}"
+        headers = {
+            "apikey": self.api_key,
+            "Authorization": f"Bearer {user_token}",
+        }
+        with httpx.Client(timeout=15.0) as client:
+            res = client.delete(url, headers=headers)
+        if res.status_code not in (200, 204, 404):
+            self._handle_response(res)
+
+    def download_storage_object(
+        self,
+        bucket: str,
+        object_path: str,
+        user_token: str,
+    ) -> bytes:
+        url = f"{self.base_url}/storage/v1/object/{bucket}/{object_path}"
+        headers = {
+            "apikey": self.api_key,
+            "Authorization": f"Bearer {user_token}",
+        }
+        with httpx.Client(timeout=30.0) as client:
+            res = client.get(url, headers=headers)
+        if res.status_code >= 400:
+            self._handle_response(res)
+        return res.content
+
 
 def get_supabase_rest_client() -> SupabaseRestClient:
     supabase_url = os.getenv("SUPABASE_URL", "").strip()

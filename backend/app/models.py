@@ -76,12 +76,54 @@ class Insight(BaseModel):
     finding: Finding
 
 
+class KpiMetric(BaseModel):
+    key: str
+    label: str
+    format: Literal["currency", "number", "percent"]
+    available: bool
+    unavailable_reason: str | None = None
+    source_columns: list[str] = Field(default_factory=list)
+    value: float | None = None
+    previous_value: float | None = None
+    change_pct: float | None = None
+    sparkline: list[float] = Field(default_factory=list)
+
+
+class DimensionBreakdownItem(BaseModel):
+    value: str
+    revenue: float | None = None
+    profit: float | None = None
+    cost: float | None = None
+    orders: float | None = None
+    primary_value: float
+    share_pct: float
+
+
+class DimensionBreakdown(BaseModel):
+    dimension: str
+    primary_metric: str
+    items: list[DimensionBreakdownItem] = Field(default_factory=list)
+
+
+class BiDashboardData(BaseModel):
+    kpis: list[KpiMetric] = Field(default_factory=list)
+    time_series: list[dict[str, Any]] = Field(default_factory=list)
+    time_series_metrics: list[str] = Field(default_factory=list)
+    dimension_breakdowns: list[DimensionBreakdown] = Field(default_factory=list)
+    available_filters: dict[str, Any] = Field(default_factory=dict)
+    row_count_filtered: int = 0
+
+
 class AnalysisResponse(BaseModel):
     dataset_name: str
     llm_mode: Literal["openai", "deterministic_fallback"]
     profile: DataProfile
     findings: list[Finding]
     insights: list[Insight]
+    bi: BiDashboardData | None = None
     workspace_id: str | None = None
     dataset_id: str | None = None
     analysis_run_id: str | None = None
+    version_number: int | None = None
+    logical_dataset_id: str | None = None
+    storage_path: str | None = None

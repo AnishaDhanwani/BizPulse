@@ -144,6 +144,19 @@ class InMemorySupabaseRest:
     def rpc(self, fn_name: str, user_token: str, payload: dict[str, Any]) -> Any:
         return []
 
+    def upload_storage_object(
+        self,
+        bucket: str,
+        object_path: str,
+        content: bytes,
+        content_type: str,
+        user_token: str,
+    ) -> dict[str, Any]:
+        return {"Key": f"{bucket}/{object_path}"}
+
+    def delete_storage_object(self, bucket: str, object_path: str, user_token: str) -> None:
+        return None
+
 
 def _setup_env(monkeypatch):
     monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
